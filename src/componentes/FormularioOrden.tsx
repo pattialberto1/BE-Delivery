@@ -5,6 +5,7 @@ import { aNumero, formatearBS, formatearUSD, metodoParaCompletar, monedaDeMetodo
 import { Alerta, Boton, Campo, Entrada, Seleccion, Tarjeta, AreaTexto } from './UI'
 import { FilaPago, type Choque } from './FilaPago'
 import { SelectorZona } from './SelectorZona'
+import { OpcionesRepartidor } from './OpcionesRepartidor'
 import { pagoVacio, type DatosFormulario } from '../lib/borradores'
 
 interface Props {
@@ -238,13 +239,7 @@ export function FormularioOrden({
                 onChange={(e) => setForm({ ...form, repartidor_id: e.target.value })}
               >
                 <option value="">— Todavía no se sabe —</option>
-                {repartidores
-                  .filter((r) => r.activo)
-                  .map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.nombre}
-                    </option>
-                  ))}
+                <OpcionesRepartidor repartidores={repartidores} />
               </Seleccion>
             </Campo>
           )}

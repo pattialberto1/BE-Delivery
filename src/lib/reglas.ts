@@ -210,6 +210,22 @@ export function desgloseFacturada(orden: {
   return `${etiqueta}: ${formatearBS(bolivares)} + ${formatearUSD(divisa)}`
 }
 
+/**
+ * Separa a los repartidores en los que están activos y los que no.
+ *
+ * Los inactivos no desaparecen de los selectores: se agrupan aparte. Si se
+ * escondieran del todo, una orden ya asignada a alguien que después se dio de
+ * baja mostraría el selector en blanco —como si no tuviera repartidor— y
+ * cualquier toque le borraría la asignación real. Y además no habría forma de
+ * corregir una carrera vieja sin reactivar a la persona y volver a desactivarla.
+ */
+export function repartidoresParaElegir<T extends { activo: boolean }>(repartidores: T[]) {
+  return {
+    activos: repartidores.filter((r) => r.activo),
+    inactivos: repartidores.filter((r) => !r.activo),
+  }
+}
+
 export interface Problema {
   campo: string
   mensaje: string

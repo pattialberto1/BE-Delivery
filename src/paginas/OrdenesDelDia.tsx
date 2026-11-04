@@ -6,6 +6,7 @@ import { mensajeDeError, supabase } from '../lib/supabase'
 import { detectarSaltosDeFactura, formatearFecha, formatearUSD, TOLERANCIA_DESCUADRE_USD } from '../lib/reglas'
 import { ETIQUETA_ESTADO, ETIQUETA_MONEDA_FACTURADA, type OrdenDetalle } from '../lib/tipos'
 import { Alerta, Boton, Cargando, ContenedorTabla, Entrada, Insignia, Seleccion, Tarjeta, Vacio } from '../componentes/UI'
+import { OpcionesRepartidor } from '../componentes/OpcionesRepartidor'
 
 type Filtro = 'todas' | 'pendientes' | 'descuadradas' | 'sin_repartidor'
 
@@ -289,13 +290,7 @@ export function OrdenesDelDia() {
                             className="min-h-9 w-auto text-sm"
                           >
                             <option value="">— Sin asignar —</option>
-                            {repartidores
-                              .filter((r) => r.activo)
-                              .map((r) => (
-                                <option key={r.id} value={r.id}>
-                                  {r.nombre}
-                                </option>
-                              ))}
+                            <OpcionesRepartidor repartidores={repartidores} />
                           </Seleccion>
                         ) : (
                           (o.repartidor ?? <Insignia tono="alerta">Sin asignar</Insignia>)
@@ -344,13 +339,7 @@ export function OrdenesDelDia() {
             className="min-h-11 w-auto"
           >
             <option value="">— Elegir repartidor —</option>
-            {repartidores
-              .filter((r) => r.activo)
-              .map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.nombre}
-                </option>
-              ))}
+            <OpcionesRepartidor repartidores={repartidores} />
           </Seleccion>
           <Boton disabled={!repartidorLote} onClick={() => void asignarLote()} className="min-h-11">
             Asignar

@@ -28,6 +28,9 @@ export const REPARTIDORES_DEMO: Repartidor[] = [
   { id: 'r1', nombre: 'Maxi', telefono: '0412-1112233', activo: true },
   { id: 'r2', nombre: 'Santiago', telefono: '0414-4445566', activo: true },
   { id: 'r3', nombre: 'Jhonny', telefono: null, activo: true },
+  // Dado de baja, y con una carrera suya todavía en la jornada: es el caso que
+  // hay que poder arreglar sin tener que reactivarlo y volver a desactivarlo.
+  { id: 'r4', nombre: 'Raimer', telefono: '0426-7778899', activo: false },
 ]
 
 export const CUENTAS_DEMO: Cuenta[] = [
@@ -179,7 +182,7 @@ const SEMILLAS: SemillaOrden[] = [
     telefono: '0414-5556677',
     direccion: 'San Bernardino, Av. Vollmer',
     zona: 'San Bernardino',
-    repartidor: 'r3',
+    repartidor: 'r4',
     pedido: 17,
     pagoMovilBs: 14623,
     referencia: '6266',

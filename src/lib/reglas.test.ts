@@ -7,6 +7,7 @@ import {
   fuerzaDeDuplicado,
   normalizarTexto,
   referenciaEsConfiable,
+  repartidoresParaElegir,
   fechaOperativa,
   desgloseFacturada,
   etiquetaDeCobro,
@@ -597,5 +598,36 @@ describe('comandas facturadas aparte', () => {
   it('es su propia categoría de cobro, no una carrera sin pago', () => {
     expect(monedaDeCobro({ pagado_divisa_usd: 0, pagado_bs: 0, facturada_aparte: true })).toBe('FACTURADA')
     expect(monedaDeCobro({ pagado_divisa_usd: 0, pagado_bs: 0 })).toBe('SIN_PAGO')
+  })
+})
+
+describe('repartidoresParaElegir', () => {
+  const equipo = [
+    { id: 'a', nombre: 'Adrian', activo: true },
+    { id: 'r', nombre: 'Raimer', activo: false },
+    { id: 'd', nombre: 'Diego', activo: true },
+  ]
+
+  it('separa los activos de los dados de baja', () => {
+    const { activos, inactivos } = repartidoresParaElegir(equipo)
+    expect(activos.map((r) => r.nombre)).toEqual(['Adrian', 'Diego'])
+    expect(inactivos.map((r) => r.nombre)).toEqual(['Raimer'])
+  })
+
+  it('no pierde a nadie: todo repartidor queda en una de las dos listas', () => {
+    const { activos, inactivos } = repartidoresParaElegir(equipo)
+    expect([...activos, ...inactivos].map((r) => r.id).sort()).toEqual(['a', 'd', 'r'])
+  })
+
+  it('un repartidor dado de baja sigue siendo elegible, en su grupo', () => {
+    // Es el caso que había que arreglar: la carrera de ayer que quedó asignada a
+    // alguien que después se dio de baja. Si no estuviera en ninguna lista, el
+    // selector de esa orden saldría vacío y al tocarlo le borraría el repartidor.
+    const { inactivos } = repartidoresParaElegir(equipo)
+    expect(inactivos.some((r) => r.id === 'r')).toBe(true)
+  })
+
+  it('aguanta un equipo vacío', () => {
+    expect(repartidoresParaElegir([])).toEqual({ activos: [], inactivos: [] })
   })
 })
