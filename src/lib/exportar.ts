@@ -18,6 +18,7 @@ import {
   formatearFecha,
   formatearUSD,
   monedaDeCobro,
+  monedaDePagoRepartidor,
   TOLERANCIA_DESCUADRE_USD,
 } from './reglas'
 import { ETIQUETA_MONEDA_COBRO, ETIQUETA_MONEDA_FACTURADA, type MonedaFacturada } from './tipos'
@@ -66,6 +67,50 @@ export function pagoPorMoneda(ordenes: OrdenDetalle[]): Record<MonedaCobro, numb
   const total = { USD: 0, BS: 0, MIXTO: 0, SIN_PAGO: 0, FACTURADA: 0 }
   for (const orden of ordenes) total[monedaDeCobro(orden)] += Number(orden.pago_repartidor_usd)
   return total
+}
+
+/**
+ * Desglose final para liquidar a un repartidor en dos columnas concretas:
+ * dólares en efectivo y dólares a pagar en bolívares.
+ *
+ * Todas las carreras (incluidas mixtas y facturadas aparte) se asignan a una
+ * de las dos columnas según `monedaDePagoRepartidor`, de modo que ambos montos
+ * siempre suman el total exacto a pagar.
+ */
+export interface DesglosePagoRepartidor {
+  carreras_efectivo: number
+  carreras_bs: number
+  pagar_efectivo_usd: number
+  pagar_bs_usd: number
+  total_carreras: number
+  total_pagar_usd: number
+}
+
+export function desglosePagoRepartidor(ordenes: OrdenDetalle[]): DesglosePagoRepartidor {
+  let carreras_efectivo = 0
+  let carreras_bs = 0
+  let pagar_efectivo_usd = 0
+  let pagar_bs_usd = 0
+
+  for (const orden of ordenes) {
+    const pago = Number(orden.pago_repartidor_usd)
+    if (monedaDePagoRepartidor(orden) === 'USD') {
+      carreras_efectivo += 1
+      pagar_efectivo_usd += pago
+    } else {
+      carreras_bs += 1
+      pagar_bs_usd += pago
+    }
+  }
+
+  return {
+    carreras_efectivo,
+    carreras_bs,
+    pagar_efectivo_usd,
+    pagar_bs_usd,
+    total_carreras: carreras_efectivo + carreras_bs,
+    total_pagar_usd: pagar_efectivo_usd + pagar_bs_usd,
+  }
 }
 
 /** Resume el conteo en una línea legible, omitiendo lo que no ocurrió. */
@@ -598,17 +643,36 @@ function hojaPagos(ordenes: OrdenDetalle[], pagos: PagoDelCierre[], tasa: number
 
 // --- Liquidación de repartidores --------------------------------------------
 
-// «Cobrado en» va ancha porque en una mixta lleva los dos montos.
-const ANCHOS_LIQUIDACION = [{ width: 14 }, { width: 12 }, { width: 22 }, { width: 34 }, { width: 20 }, { width: 14 }]
+// Siete columnas: las dos últimas separan lo que se paga en dólares en efectivo
+// de lo que se paga en dólares en bolívares.
+const ANCHOS_LIQUIDACION = [
+  { width: 14 },
+  { width: 12 },
+  { width: 22 },
+  { width: 34 },
+  { width: 20 },
+  { width: 22 },
+  { width: 22 },
+]
+
+const ANCHOS_TOTAL_POR_REPARTIDOR = [
+  { width: 26 },
+  { width: 11 },
+  { width: 24 },
+  { width: 24 },
+  { width: 18 },
+]
 
 /**
- * Liquidación: a quién hay que pagarle cuánto.
+ * Construye las filas de las dos pestañas del Excel de liquidación:
  *
- * Va agrupada por repartidor, con sus carreras listadas debajo y el subtotal al
- * cierre de cada grupo. Así el repartidor puede revisar carrera por carrera lo
- * que se le está pagando, que es justo el reclamo que hoy no se puede resolver.
+ * 1. `liquidacion`: detalle carrera por carrera agrupado por repartidor, con
+ *    el monto a pagar en dólares en efectivo por un lado y el monto a pagar en
+ *    dólares en bolívares por el otro.
+ * 2. `totalPorRepartidor`: tabla consolidada del rango seleccionado (`desde` a
+ *    `hasta`) con una fila por repartidor y el total a pagar a cada uno.
  */
-export async function exportarLiquidacion(desde: string, hasta: string, ordenes: OrdenDetalle[]) {
+export function armarHojasLiquidacion(desde: string, hasta: string, ordenes: OrdenDetalle[]) {
   const conRepartidor = ordenes.filter((o) => o.repartidor_id && o.estado !== 'anulada' && o.tipo !== 'pickup')
   const porRepartidor = new Map<string, OrdenDetalle[]>()
   for (const orden of conRepartidor) {
@@ -616,23 +680,26 @@ export async function exportarLiquidacion(desde: string, hasta: string, ordenes:
     porRepartidor.set(nombre, [...(porRepartidor.get(nombre) ?? []), orden])
   }
 
+  const repartidoresOrdenados = [...porRepartidor.keys()].sort((a, b) => a.localeCompare(b, 'es'))
+
   const rango =
     desde === hasta ? formatearFecha(desde) : `Del ${formatearFecha(desde)} al ${formatearFecha(hasta)}`
 
   const filas: Row[] = [
-    titulo('Broaster Express La Candelaria', 6),
-    subtitulo(`Liquidación de repartidores — ${rango}`, 6),
+    titulo('Broaster Express La Candelaria', 7),
+    subtitulo(`Liquidación de repartidores — ${rango}`, 7),
+    subtitulo(
+      'Montos en dólares. En carreras mixtas se asigna a la moneda con mayor monto (si son iguales, en bolívares).',
+      7,
+    ),
     FILA_VACIA,
   ]
 
-  let totalGeneral = 0
-  let carrerasGenerales = 0
+  const totalGlobal = desglosePagoRepartidor(conRepartidor)
 
-  for (const nombre of [...porRepartidor.keys()].sort((a, b) => a.localeCompare(b, 'es'))) {
+  for (const nombre of repartidoresOrdenados) {
     const suyas = porRepartidor.get(nombre)!
-    const subtotal = suyas.reduce((suma, o) => suma + Number(o.pago_repartidor_usd), 0)
-    totalGeneral += subtotal
-    carrerasGenerales += suyas.length
+    const desglose = desglosePagoRepartidor(suyas)
 
     filas.push(
       [
@@ -643,11 +710,19 @@ export async function exportarLiquidacion(desde: string, hasta: string, ordenes:
           textColor: ROJO,
           bottomBorderStyle: 'thin',
           bottomBorderColor: ROJO,
-          columnSpan: 6,
+          columnSpan: 7,
         },
-        ...vacias(5),
+        ...vacias(6),
       ],
-      encabezados(['Fecha', 'Factura', 'Cliente', 'Cobrado en', 'Referencia', 'A pagar $']),
+      encabezados([
+        'Fecha',
+        'Factura',
+        'Cliente',
+        'Cobrado en',
+        'Referencia',
+        'A pagar en $ (efectivo)',
+        'A pagar en $ (en Bs)',
+      ]),
     )
 
     for (const orden of [...suyas].sort(
@@ -655,6 +730,7 @@ export async function exportarLiquidacion(desde: string, hasta: string, ordenes:
         a.fecha_operativa.localeCompare(b.fecha_operativa) ||
         a.numero_factura.localeCompare(b.numero_factura, 'es', { numeric: true }),
     )) {
+      const pagaEnEfectivo = monedaDePagoRepartidor(orden) === 'USD'
       filas.push([
         texto(formatearFecha(orden.fecha_operativa)),
         texto(orden.numero_factura),
@@ -662,20 +738,30 @@ export async function exportarLiquidacion(desde: string, hasta: string, ordenes:
         texto(etiquetaDeCobro(orden)),
         // Al lado de la factura, siempre: es con lo que se coteja cada carrera.
         texto(orden.referencias ?? ''),
-        dinero(orden.pago_repartidor_usd),
+        pagaEnEfectivo ? dinero(orden.pago_repartidor_usd) : null,
+        pagaEnEfectivo ? null : dinero(orden.pago_repartidor_usd),
       ])
     }
 
     filas.push(
       [
         {
-          value: `${suyas.length} carrera${suyas.length === 1 ? '' : 's'} — ${resumenMonedas(suyas)}`,
+          value: `${suyas.length} carrera${suyas.length === 1 ? '' : 's'} — Total ${formatearUSD(desglose.total_pagar_usd)}`,
           fontWeight: 'bold',
           columnSpan: 5,
         },
         ...vacias(4),
         {
-          value: subtotal,
+          value: desglose.pagar_efectivo_usd,
+          type: Number,
+          format: DINERO,
+          align: 'right',
+          fontWeight: 'bold',
+          topBorderStyle: 'thin',
+          topBorderColor: GRIS_BORDE,
+        },
+        {
+          value: desglose.pagar_bs_usd,
           type: Number,
           format: DINERO,
           align: 'right',
@@ -688,29 +774,53 @@ export async function exportarLiquidacion(desde: string, hasta: string, ordenes:
     )
   }
 
-  filas.push([
-    { value: 'TOTAL A PAGAR', fontWeight: 'bold', fontSize: 12, columnSpan: 4 },
-    ...vacias(3),
-    { value: `${carrerasGenerales} carreras`, fontWeight: 'bold', align: 'right' },
-    {
-      value: totalGeneral,
-      type: Number,
-      format: DINERO,
-      align: 'right',
-      fontWeight: 'bold',
-      fontSize: 12,
-      topBorderStyle: 'double',
-      topBorderColor: '#0F172A',
-    },
-  ])
+  filas.push(
+    [
+      { value: 'TOTAL A PAGAR', fontWeight: 'bold', fontSize: 12, columnSpan: 4 },
+      ...vacias(3),
+      { value: `${totalGlobal.total_carreras} carreras`, fontWeight: 'bold', align: 'right' },
+      {
+        value: totalGlobal.pagar_efectivo_usd,
+        type: Number,
+        format: DINERO,
+        align: 'right',
+        fontWeight: 'bold',
+        fontSize: 12,
+        topBorderStyle: 'double',
+        topBorderColor: '#0F172A',
+      },
+      {
+        value: totalGlobal.pagar_bs_usd,
+        type: Number,
+        format: DINERO,
+        align: 'right',
+        fontWeight: 'bold',
+        fontSize: 12,
+        topBorderStyle: 'double',
+        topBorderColor: '#0F172A',
+      },
+    ],
+    [
+      { value: 'TOTAL GENERAL ($ efectivo + $ en Bs)', fontWeight: 'bold', fontSize: 12, columnSpan: 6 },
+      ...vacias(5),
+      {
+        value: totalGlobal.total_pagar_usd,
+        type: Number,
+        format: DINERO,
+        align: 'right',
+        fontWeight: 'bold',
+        fontSize: 12,
+      },
+    ],
+  )
 
   // Las que no se le pagan a nadie se listan aparte, para que no se pierdan.
   const sinAsignar = ordenes.filter((o) => !o.repartidor_id && o.estado !== 'anulada' && o.tipo !== 'pickup')
   if (sinAsignar.length) {
     filas.push(
       FILA_VACIA,
-      seccion('Carreras sin repartidor asignado', 6),
-      encabezados(['Fecha', 'Factura', 'Cliente', 'Zona', 'Referencia', 'Delivery $']),
+      seccion('Carreras sin repartidor asignado', 7),
+      encabezados(['Fecha', 'Factura', 'Cliente', 'Zona', 'Referencia', 'Delivery $', '']),
     )
     for (const orden of sinAsignar) {
       filas.push([
@@ -720,85 +830,96 @@ export async function exportarLiquidacion(desde: string, hasta: string, ordenes:
         texto(orden.zona),
         texto(orden.referencias ?? ''),
         dinero(orden.tarifa_cliente_usd),
+        null,
       ])
     }
   }
 
-  // Hoja de resumen: una línea por repartidor, para firmar y pagar.
-  //
-  // Lo que se le paga sale siempre en dólares —la tarifa por zona está en
-  // dólares—, pero separado según con qué plata entró cada carrera: así se sabe
-  // cuánto de ese total conviene pagarlo con los dólares de la caja y cuánto con
-  // lo que entró en bolívares.
-  //
-  // Cada categoría ocupa dos columnas —cuántas carreras y cuánto se paga por
-  // ellas— y solo aparece si ocurrió: si nadie cobró mixto ni hubo comandas
-  // facturadas aparte, esas columnas serían ceros y estorbarían.
-  const totalConteo = carrerasPorMoneda(conRepartidor)
-  const totalPagar = pagoPorMoneda(conRepartidor)
-
-  const CATEGORIAS: Array<{ clave: MonedaCobro; cabecera: string }> = [
-    { clave: 'USD', cabecera: 'Carreras en $' },
-    { clave: 'BS', cabecera: 'Carreras en Bs' },
-    { clave: 'MIXTO', cabecera: 'Carreras mixtas' },
-    { clave: 'FACTURADA', cabecera: 'Carreras facturadas aparte' },
-    { clave: 'SIN_PAGO', cabecera: 'Carreras sin pago cargado' },
-  ]
-  // Los dólares y los bolívares van siempre, aunque uno de los dos esté en cero:
-  // ver un cero ahí también informa. El resto solo si ocurrió.
-  const categorias = CATEGORIAS.filter(
-    ({ clave }) => clave === 'USD' || clave === 'BS' || totalConteo[clave] > 0,
-  )
-
-  const cabecerasResumen = [
+  // Segunda pestaña: total a pagar a cada repartidor en el rango seleccionado.
+  const cabecerasTotal = [
     'Repartidor',
     'Carreras',
-    ...categorias.flatMap(({ cabecera }) => [cabecera, 'A pagar por esas $']),
+    'A pagar en $ (efectivo)',
+    'A pagar en $ (en Bs)',
     'TOTAL a pagar $',
   ]
 
-  const resumen: Row[] = [
-    titulo('Resumen de pago', cabecerasResumen.length),
-    subtitulo(rango, cabecerasResumen.length),
-    subtitulo('Todos los montos en dólares, agrupados según con qué moneda cobró el cliente.', cabecerasResumen.length),
+  const totalPorRepartidor: Row[] = [
+    titulo('Total a pagar por repartidor', cabecerasTotal.length),
+    subtitulo(`Período del extracto: ${rango}`, cabecerasTotal.length),
+    subtitulo(
+      'Montos en dólares. En carreras mixtas se asigna a la moneda con mayor monto (si son iguales, en bolívares).',
+      cabecerasTotal.length,
+    ),
     FILA_VACIA,
-    encabezados(cabecerasResumen),
+    encabezados(cabecerasTotal),
   ]
 
-  for (const nombre of [...porRepartidor.keys()].sort((a, b) => a.localeCompare(b, 'es'))) {
+  for (const nombre of repartidoresOrdenados) {
     const suyas = porRepartidor.get(nombre)!
-    const conteo = carrerasPorMoneda(suyas)
-    const pagar = pagoPorMoneda(suyas)
-    resumen.push([
+    const desglose = desglosePagoRepartidor(suyas)
+    totalPorRepartidor.push([
       texto(nombre),
-      entero(suyas.length),
-      ...categorias.flatMap(({ clave }) => [entero(conteo[clave]), dinero(pagar[clave])]),
-      dinero(
-        suyas.reduce((suma, o) => suma + Number(o.pago_repartidor_usd), 0),
-        true,
-      ),
+      entero(desglose.total_carreras),
+      dinero(desglose.pagar_efectivo_usd),
+      dinero(desglose.pagar_bs_usd),
+      dinero(desglose.total_pagar_usd, true),
     ])
   }
 
-  resumen.push([
-    texto('Total', true),
-    entero(carrerasGenerales, true),
-    ...categorias.flatMap(({ clave }) => [entero(totalConteo[clave], true), dinero(totalPagar[clave], true)]),
-    dinero(totalGeneral, true),
+  totalPorRepartidor.push([
+    texto('TOTAL', true),
+    entero(totalGlobal.total_carreras, true),
+    {
+      value: totalGlobal.pagar_efectivo_usd,
+      type: Number,
+      format: DINERO,
+      align: 'right',
+      fontWeight: 'bold',
+      topBorderStyle: 'double',
+      topBorderColor: '#0F172A',
+    },
+    {
+      value: totalGlobal.pagar_bs_usd,
+      type: Number,
+      format: DINERO,
+      align: 'right',
+      fontWeight: 'bold',
+      topBorderStyle: 'double',
+      topBorderColor: '#0F172A',
+    },
+    {
+      value: totalGlobal.total_pagar_usd,
+      type: Number,
+      format: DINERO,
+      align: 'right',
+      fontWeight: 'bold',
+      topBorderStyle: 'double',
+      topBorderColor: '#0F172A',
+    },
   ])
+
+  return { liquidacion: filas, totalPorRepartidor }
+}
+
+/**
+ * Liquidación: a quién hay que pagarle cuánto.
+ *
+ * Va agrupada por repartidor, con sus carreras listadas debajo y el subtotal al
+ * cierre de cada grupo, más una segunda pestaña con el total a pagar a cada
+ * repartidor en el período seleccionado.
+ */
+export async function exportarLiquidacion(desde: string, hasta: string, ordenes: OrdenDetalle[]) {
+  const { liquidacion, totalPorRepartidor } = armarHojasLiquidacion(desde, hasta, ordenes)
 
   await writeXlsxFile(
     [
-      { data: filas, sheet: 'Liquidación', columns: ANCHOS_LIQUIDACION },
+      { data: liquidacion, sheet: 'Liquidación', columns: ANCHOS_LIQUIDACION },
       {
-        data: resumen,
-        sheet: 'Resumen',
-        columns: [
-          { width: 26 },
-          { width: 10 },
-          ...categorias.flatMap(({ cabecera }) => [{ width: Math.max(cabecera.length + 2, 13) }, { width: 18 }]),
-          { width: 16 },
-        ],
+        data: totalPorRepartidor,
+        sheet: 'Total por repartidor',
+        columns: ANCHOS_TOTAL_POR_REPARTIDOR,
+        stickyRowsCount: 5,
       },
     ],
     { fontFamily: 'Calibri', fontSize: 11 },

@@ -158,6 +158,55 @@ export function monedaDeCobro(orden: {
 }
 
 /**
+ * Decide con qué moneda se le liquida una carrera al repartidor: dólares en
+ * efectivo (`USD`) o dólares en bolívares (`BS`).
+ *
+ * - Si el cliente pagó en dólares, se paga en dólares en efectivo.
+ * - Si el cliente pagó en bolívares, se paga en bolívares.
+ * - Si fue mixta (dólares y bolívares), se compara lo cobrado en bolívares
+ *   convertido a dólares con la tasa de la orden contra lo cobrado en dólares:
+ *   se paga en la moneda con mayor monto, y en caso de empate se paga en
+ *   bolívares.
+ * - Las comandas facturadas aparte usan la misma regla según su
+ *   `moneda_facturada` y su desglose mixto (`facturada_bs` /
+ *   `facturada_divisa_usd`).
+ */
+export function monedaDePagoRepartidor(orden: {
+  pagado_divisa_usd: number
+  pagado_bs: number
+  tasa_bs_por_usd: number
+  facturada_aparte?: boolean
+  moneda_facturada?: MonedaFacturada | null
+  facturada_bs?: number | null
+  facturada_divisa_usd?: number | null
+}): Moneda {
+  const tasa = Number(orden.tasa_bs_por_usd)
+
+  if (orden.facturada_aparte) {
+    if (orden.moneda_facturada === 'USD') return 'USD'
+    if (orden.moneda_facturada === 'BS') return 'BS'
+    if (orden.moneda_facturada === 'MIXTO') {
+      const usd = Number(orden.facturada_divisa_usd) || 0
+      const bs = Number(orden.facturada_bs) || 0
+      const bsEnUsd = tasa > 0 ? bs / tasa : 0
+      return usd - bsEnUsd > 0.005 ? 'USD' : 'BS'
+    }
+    return 'BS'
+  }
+
+  const usd = Number(orden.pagado_divisa_usd) || 0
+  const bs = Number(orden.pagado_bs) || 0
+
+  if (usd > 0 && bs <= 0) return 'USD'
+  if (bs > 0 && usd <= 0) return 'BS'
+  if (usd > 0 && bs > 0) {
+    const bsEnUsd = tasa > 0 ? bs / tasa : 0
+    return usd - bsEnUsd > 0.005 ? 'USD' : 'BS'
+  }
+  return 'BS'
+}
+
+/**
  * Cómo se nombra el cobro de una carrera en los reportes.
  *
  * Para casi todas es la moneda a secas. Para una facturada aparte hay que decir

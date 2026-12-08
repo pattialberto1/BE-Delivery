@@ -1,16 +1,16 @@
 import { Fragment, useMemo, useState } from 'react'
 import { useSesion } from '../contexto/Sesion'
 import { useOrdenesRango } from '../hooks/useOrdenes'
-import { etiquetaDeCobro, formatearBS, formatearFecha, formatearUSD, monedaDeCobro } from '../lib/reglas'
+import { etiquetaDeCobro, formatearFecha, formatearUSD, monedaDePagoRepartidor } from '../lib/reglas'
 import {
-  carrerasPorMoneda,
   consolidarLiquidacion,
+  desglosePagoRepartidor,
   exportarLiquidacion,
   hayMargenDeDelivery,
   liquidacionDesdeOrdenes,
-  pagoPorMoneda,
+  type DesglosePagoRepartidor,
 } from '../lib/exportar'
-import { ETIQUETA_MONEDA_FACTURADA, type MonedaFacturada, type OrdenDetalle } from '../lib/tipos'
+import type { OrdenDetalle } from '../lib/tipos'
 import { Alerta, Boton, Cargando, ContenedorTabla, Dato, Entrada, Tarjeta, Vacio } from '../componentes/UI'
 
 /**
@@ -53,29 +53,36 @@ function DetalleCarreras({ carreras, mostrarFecha }: { carreras: OrdenDetalle[];
           <th className="py-1.5 pr-3">Cliente</th>
           <th className="py-1.5 pr-3">Zona</th>
           <th className="py-1.5 pr-3">Cobrado en</th>
-          <th className="py-1.5 text-right">A pagar</th>
+          <th className="py-1.5 pr-3 text-right">En $ (efectivo)</th>
+          <th className="py-1.5 text-right">En $ (en Bs)</th>
         </tr>
       </thead>
       <tbody>
-        {carreras.map((o) => (
-          <tr key={o.id} className="border-b border-slate-200/70 last:border-0">
-            {mostrarFecha && (
-              <td className="py-1.5 pr-3 whitespace-nowrap text-slate-600">{formatearFecha(o.fecha_operativa)}</td>
-            )}
-            <td className="py-1.5 pr-3 font-semibold tabular-nums">
-              {o.numero_factura}
-              {/* La referencia debajo: es con lo que se coteja contra el banco
-                  cuando el reclamo es sobre una carrera puntual. */}
-              <div className="text-xs font-normal text-slate-500">{o.referencias ?? '—'}</div>
-            </td>
-            <td className="py-1.5 pr-3">{o.cliente_nombre}</td>
-            <td className="py-1.5 pr-3 text-slate-600">{o.zona}</td>
-            <td className="py-1.5 pr-3 text-slate-600">{etiquetaDeCobro(o)}</td>
-            <td className="py-1.5 text-right font-semibold tabular-nums">
-              {formatearUSD(o.pago_repartidor_usd)}
-            </td>
-          </tr>
-        ))}
+        {carreras.map((o) => {
+          const pagaEnEfectivo = monedaDePagoRepartidor(o) === 'USD'
+          return (
+            <tr key={o.id} className="border-b border-slate-200/70 last:border-0">
+              {mostrarFecha && (
+                <td className="py-1.5 pr-3 whitespace-nowrap text-slate-600">{formatearFecha(o.fecha_operativa)}</td>
+              )}
+              <td className="py-1.5 pr-3 font-semibold tabular-nums">
+                {o.numero_factura}
+                {/* La referencia debajo: es con lo que se coteja contra el banco
+                    cuando el reclamo es sobre una carrera puntual. */}
+                <div className="text-xs font-normal text-slate-500">{o.referencias ?? '—'}</div>
+              </td>
+              <td className="py-1.5 pr-3">{o.cliente_nombre}</td>
+              <td className="py-1.5 pr-3 text-slate-600">{o.zona}</td>
+              <td className="py-1.5 pr-3 text-slate-600">{etiquetaDeCobro(o)}</td>
+              <td className="py-1.5 pr-3 text-right font-semibold tabular-nums">
+                {pagaEnEfectivo ? formatearUSD(o.pago_repartidor_usd) : <span className="font-normal text-slate-400">—</span>}
+              </td>
+              <td className="py-1.5 text-right font-semibold tabular-nums">
+                {pagaEnEfectivo ? <span className="font-normal text-slate-400">—</span> : formatearUSD(o.pago_repartidor_usd)}
+              </td>
+            </tr>
+          )
+        })}
       </tbody>
     </table>
   )
@@ -111,56 +118,21 @@ export function Liquidacion() {
   // «cobrado» y «a pagar» son la misma cifra. Se muestran solo si difieren.
   const conMargen = useMemo(() => hayMargenDeDelivery(consolidado), [consolidado])
 
-  // Con qué plata se cobró cada carrera: al repartidor se le paga con lo que
-  // entró, así que hay que poder separar las de dólares de las de bolívares.
-  // Las anuladas quedan fuera, igual que en el total a pagar; contarlas aquí
-  // haría que las columnas por moneda no sumaran las carreras de la fila.
+  // Con qué moneda se liquida cada carrera: dólares en efectivo o dólares en
+  // bolívares (las mixtas se asignan a la moneda de mayor monto; empate -> Bs).
   const entregas = useMemo(
     () => ordenes.filter((o) => o.tipo !== 'pickup' && o.repartidor_id && o.estado !== 'anulada'),
     [ordenes],
   )
   const desglosePorRepartidor = useMemo(() => {
-    const mapa = new Map<string, { carreras: ReturnType<typeof carrerasPorMoneda>; pagar: ReturnType<typeof pagoPorMoneda> }>()
+    const mapa = new Map<string, DesglosePagoRepartidor>()
     for (const fila of consolidado) {
       const suyas = entregas.filter((o) => o.repartidor_id === fila.repartidor_id)
-      mapa.set(fila.repartidor_id, { carreras: carrerasPorMoneda(suyas), pagar: pagoPorMoneda(suyas) })
+      mapa.set(fila.repartidor_id, desglosePagoRepartidor(suyas))
     }
     return mapa
   }, [consolidado, entregas])
-  const totalMonedas = useMemo(() => carrerasPorMoneda(entregas), [entregas])
-  const totalPorMoneda = useMemo(() => pagoPorMoneda(entregas), [entregas])
-
-  // Las mixtas (parte pago móvil, parte dólares) y las que aún no tienen pago
-  // cargado solo ocupan columna si existen; si no, serían una columna de rayas.
-  const mixtas = totalMonedas.MIXTO + totalMonedas.SIN_PAGO
-  const pagarMixtas = totalPorMoneda.MIXTO + totalPorMoneda.SIN_PAGO
-
-  // Cuánto entró de cada moneda en las mixtas: «mixto» a secas no dice de qué
-  // caja salió cada parte.
-  const detalleMixtas = useMemo(() => {
-    const suyas = entregas.filter((o) => monedaDeCobro(o) === 'MIXTO')
-    if (suyas.length === 0) return `${mixtas} carrera${mixtas === 1 ? '' : 's'} sin pago cargado`
-    const bolivares = suyas.reduce((s, o) => s + Number(o.pagado_bs), 0)
-    const divisa = suyas.reduce((s, o) => s + Number(o.pagado_divisa_usd), 0)
-    return `Entraron ${formatearBS(bolivares)} + ${formatearUSD(divisa)}`
-  }, [entregas, mixtas])
-  // Las facturadas por la caja del local llevan columna propia: su carrera se
-  // paga igual, pero con plata que no está en la caja del delivery.
-  const facturadas = totalMonedas.FACTURADA
-  const pagarFacturadas = totalPorMoneda.FACTURADA
-
-  const detalleFacturadas = useMemo(() => {
-    const suyas = entregas.filter((o) => o.facturada_aparte)
-    const partes = (['BS', 'USD', 'MIXTO'] as MonedaFacturada[])
-      .map((m) => {
-        const cuantas = suyas.filter((o) => o.moneda_facturada === m).length
-        return cuantas ? `${cuantas} en ${ETIQUETA_MONEDA_FACTURADA[m].toLowerCase()}` : null
-      })
-      .filter(Boolean)
-    const sinDecir = suyas.filter((o) => !o.moneda_facturada).length
-    if (sinDecir) partes.push(`${sinDecir} sin especificar`)
-    return partes.join(' · ')
-  }, [entregas])
+  const totalDesglose = useMemo(() => desglosePagoRepartidor(entregas), [entregas])
 
   // Qué repartidores tienen el detalle abierto. Se admiten varios a la vez:
   // al pagar se comparan dos, y cerrar uno para abrir otro sería pelear con la
@@ -198,7 +170,7 @@ export function Liquidacion() {
 
   // Cuántas columnas tiene la tabla, para que la fila del detalle las abarque
   // todas sin importar cuáles estén visibles.
-  const columnas = 5 + (mixtas > 0 ? 1 : 0) + (facturadas > 0 ? 1 : 0) + (conMargen ? 2 : 0)
+  const columnas = 5 + (conMargen ? 2 : 0)
 
   return (
     <div className="space-y-4">
@@ -237,37 +209,21 @@ export function Liquidacion() {
         ) : (
           <>
             {/* El total a pagar siempre va en dólares —así está tarifada cada
-                zona—, pero partido según con qué plata entró la carrera, que es
-                lo que decide de qué caja sale el pago. */}
+                zona—, dividido en lo que se paga en dólares en efectivo y lo
+                que se paga en dólares en bolívares. */}
             <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Dato etiqueta="Carreras" valor={totalCarreras} />
               <Dato etiqueta="Total a pagar" valor={formatearUSD(totalPagar)} tono="malo" />
               <Dato
-                etiqueta="De carreras cobradas en $"
-                valor={formatearUSD(totalPorMoneda.USD)}
-                detalle={`${totalMonedas.USD} carrera${totalMonedas.USD === 1 ? '' : 's'}`}
+                etiqueta="A pagar en $ (efectivo)"
+                valor={formatearUSD(totalDesglose.pagar_efectivo_usd)}
+                detalle={`${totalDesglose.carreras_efectivo} carrera${totalDesglose.carreras_efectivo === 1 ? '' : 's'}`}
               />
               <Dato
-                etiqueta="De carreras cobradas en Bs"
-                valor={formatearUSD(totalPorMoneda.BS)}
-                detalle={`${totalMonedas.BS} carrera${totalMonedas.BS === 1 ? '' : 's'}`}
+                etiqueta="A pagar en $ (en Bs)"
+                valor={formatearUSD(totalDesglose.pagar_bs_usd)}
+                detalle={`${totalDesglose.carreras_bs} carrera${totalDesglose.carreras_bs === 1 ? '' : 's'}`}
               />
-              {mixtas > 0 && (
-                <Dato
-                  etiqueta="De carreras mixtas"
-                  valor={formatearUSD(pagarMixtas)}
-                  detalle={detalleMixtas}
-                />
-              )}
-              {facturadas > 0 && (
-                <Dato
-                  etiqueta="De comandas facturadas aparte"
-                  valor={formatearUSD(pagarFacturadas)}
-                  // Cobraron por la otra caja, pero con una moneda concreta: es
-                  // lo que dice de dónde sacar la plata para esas carreras.
-                  detalle={detalleFacturadas}
-                />
-              )}
               {conMargen && (
                 <Dato
                   etiqueta="Margen del delivery"
@@ -284,11 +240,9 @@ export function Liquidacion() {
                   <tr className="border-b-2 border-slate-300 text-left text-xs uppercase tracking-wide text-slate-500">
                     <th className="py-2 pr-3">Repartidor</th>
                     <th className="py-2 pr-3 text-right">Carreras</th>
-                    <th className="py-2 pr-3 text-right">Cobradas en $</th>
-                    <th className="py-2 pr-3 text-right">Cobradas en Bs</th>
-                    {mixtas > 0 && <th className="py-2 pr-3 text-right">Mixtas</th>}
-                    {facturadas > 0 && <th className="py-2 pr-3 text-right">Facturadas aparte</th>}
-                    <th className="py-2 pr-3 text-right">A pagar</th>
+                    <th className="py-2 pr-3 text-right">A pagar en $ (efectivo)</th>
+                    <th className="py-2 pr-3 text-right">A pagar en $ (en Bs)</th>
+                    <th className="py-2 pr-3 text-right">Total a pagar</th>
                     {conMargen && (
                       <>
                         <th className="py-2 pr-3 text-right">Cobrado al cliente</th>
@@ -300,7 +254,6 @@ export function Liquidacion() {
                 <tbody>
                   {consolidado.map((fila) => {
                     const suyo = desglosePorRepartidor.get(fila.repartidor_id)
-                    const suyasMixtas = (suyo?.carreras.MIXTO ?? 0) + (suyo?.carreras.SIN_PAGO ?? 0)
                     const abierto = abiertos.has(fila.repartidor_id)
                     return (
                     <Fragment key={fila.repartidor_id}>
@@ -324,20 +277,8 @@ export function Liquidacion() {
                         </button>
                       </td>
                       <td className="py-2.5 pr-3 text-right tabular-nums">{fila.carreras}</td>
-                      <CeldaMoneda carreras={suyo?.carreras.USD ?? 0} pagar={suyo?.pagar.USD ?? 0} />
-                      <CeldaMoneda carreras={suyo?.carreras.BS ?? 0} pagar={suyo?.pagar.BS ?? 0} />
-                      {mixtas > 0 && (
-                        <CeldaMoneda
-                          carreras={suyasMixtas}
-                          pagar={(suyo?.pagar.MIXTO ?? 0) + (suyo?.pagar.SIN_PAGO ?? 0)}
-                        />
-                      )}
-                      {facturadas > 0 && (
-                        <CeldaMoneda
-                          carreras={suyo?.carreras.FACTURADA ?? 0}
-                          pagar={suyo?.pagar.FACTURADA ?? 0}
-                        />
-                      )}
+                      <CeldaMoneda carreras={suyo?.carreras_efectivo ?? 0} pagar={suyo?.pagar_efectivo_usd ?? 0} />
+                      <CeldaMoneda carreras={suyo?.carreras_bs ?? 0} pagar={suyo?.pagar_bs_usd ?? 0} />
                       <td className="py-2.5 pr-3 text-right text-lg font-bold tabular-nums text-slate-900">
                         {formatearUSD(fila.total_pagar_usd)}
                       </td>
@@ -370,10 +311,8 @@ export function Liquidacion() {
                   <tr className="border-t-2 border-slate-300 font-bold">
                     <td className="py-2.5 pr-3">Total</td>
                     <td className="py-2.5 pr-3 text-right tabular-nums">{totalCarreras}</td>
-                    <CeldaMoneda carreras={totalMonedas.USD} pagar={totalPorMoneda.USD} />
-                    <CeldaMoneda carreras={totalMonedas.BS} pagar={totalPorMoneda.BS} />
-                    {mixtas > 0 && <CeldaMoneda carreras={mixtas} pagar={pagarMixtas} />}
-                    {facturadas > 0 && <CeldaMoneda carreras={facturadas} pagar={pagarFacturadas} />}
+                    <CeldaMoneda carreras={totalDesglose.carreras_efectivo} pagar={totalDesglose.pagar_efectivo_usd} />
+                    <CeldaMoneda carreras={totalDesglose.carreras_bs} pagar={totalDesglose.pagar_bs_usd} />
                     <td className="py-2.5 pr-3 text-right text-lg tabular-nums">{formatearUSD(totalPagar)}</td>
                     {conMargen && (
                       <>

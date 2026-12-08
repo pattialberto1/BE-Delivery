@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  armarHojasLiquidacion,
   carrerasPorMoneda,
   consolidarLiquidacion,
+  desglosePagoRepartidor,
   hayMargenDeDelivery,
   liquidacionDesdeOrdenes,
   pagoPorMoneda,
   resumenMonedas,
 } from './exportar'
+import { monedaDePagoRepartidor } from './reglas'
 import type { LiquidacionRepartidor, OrdenDetalle } from './tipos'
 
 /**
@@ -284,5 +287,138 @@ describe('comandas facturadas aparte', () => {
 
   it('se nombra aparte en el resumen de una línea', () => {
     expect(resumenMonedas([facturada])).toBe('1 en facturada aparte')
+  })
+})
+
+describe('monedaDePagoRepartidor y desglosePagoRepartidor', () => {
+  it('asigna carreras puras a su moneda correspondiente', () => {
+    expect(monedaDePagoRepartidor(orden({ pagado_divisa_usd: 15, pagado_bs: 0 }))).toBe('USD')
+    expect(monedaDePagoRepartidor(orden({ pagado_divisa_usd: 0, pagado_bs: 600 }))).toBe('BS')
+  })
+
+  it('en carreras mixtas paga en la moneda con mayor monto y en bolívares si empatan', () => {
+    // Tasa 40 Bs/$: 280 Bs = 7 $ vs 5 $ -> gana Bs
+    expect(monedaDePagoRepartidor(orden({ tasa_bs_por_usd: 40, pagado_divisa_usd: 5, pagado_bs: 280 }))).toBe('BS')
+    // Tasa 40 Bs/$: 160 Bs = 4 $ vs 8 $ -> gana USD
+    expect(monedaDePagoRepartidor(orden({ tasa_bs_por_usd: 40, pagado_divisa_usd: 8, pagado_bs: 160 }))).toBe('USD')
+    // Tasa 40 Bs/$: 240 Bs = 6 $ vs 6 $ -> empate -> BS
+    expect(monedaDePagoRepartidor(orden({ tasa_bs_por_usd: 40, pagado_divisa_usd: 6, pagado_bs: 240 }))).toBe('BS')
+  })
+
+  it('aplica la misma regla a comandas facturadas aparte', () => {
+    expect(monedaDePagoRepartidor(orden({ facturada_aparte: true, moneda_facturada: 'USD' }))).toBe('USD')
+    expect(monedaDePagoRepartidor(orden({ facturada_aparte: true, moneda_facturada: 'BS' }))).toBe('BS')
+    // Mixta facturada aparte: 10 $ vs 200 Bs (5 $) -> USD
+    expect(
+      monedaDePagoRepartidor(
+        orden({
+          facturada_aparte: true,
+          moneda_facturada: 'MIXTO',
+          tasa_bs_por_usd: 40,
+          facturada_divisa_usd: 10,
+          facturada_bs: 200,
+        }),
+      ),
+    ).toBe('USD')
+    // Mixta facturada aparte empatada: 5 $ vs 200 Bs (5 $) -> BS
+    expect(
+      monedaDePagoRepartidor(
+        orden({
+          facturada_aparte: true,
+          moneda_facturada: 'MIXTO',
+          tasa_bs_por_usd: 40,
+          facturada_divisa_usd: 5,
+          facturada_bs: 200,
+        }),
+      ),
+    ).toBe('BS')
+    // Mixta facturada aparte mayor en Bs: 3 $ vs 360 Bs (9 $) -> BS
+    expect(
+      monedaDePagoRepartidor(
+        orden({
+          facturada_aparte: true,
+          moneda_facturada: 'MIXTO',
+          tasa_bs_por_usd: 40,
+          facturada_divisa_usd: 3,
+          facturada_bs: 360,
+        }),
+      ),
+    ).toBe('BS')
+  })
+
+  it('suma efectivo y bolívares de forma que siempre cuadren con el total a pagar', () => {
+    const desglose = desglosePagoRepartidor([
+      orden({ pagado_divisa_usd: 12, pagado_bs: 0, pago_repartidor_usd: 3 }), // USD
+      orden({ pagado_divisa_usd: 0, pagado_bs: 480, pago_repartidor_usd: 2 }), // BS
+      orden({ tasa_bs_por_usd: 40, pagado_divisa_usd: 9, pagado_bs: 120, pago_repartidor_usd: 4 }), // Mixta gana USD (9 vs 3)
+      orden({ tasa_bs_por_usd: 40, pagado_divisa_usd: 6, pagado_bs: 240, pago_repartidor_usd: 2.5 }), // Mixta empate -> BS
+      orden({ facturada_aparte: true, moneda_facturada: 'USD', pago_repartidor_usd: 3.5 }), // Facturada USD
+    ])
+
+    expect(desglose.carreras_efectivo).toBe(3)
+    expect(desglose.carreras_bs).toBe(2)
+    expect(desglose.pagar_efectivo_usd).toBeCloseTo(10.5, 2)
+    expect(desglose.pagar_bs_usd).toBeCloseTo(4.5, 2)
+    expect(desglose.total_pagar_usd).toBeCloseTo(15, 2)
+  })
+})
+
+describe('armarHojasLiquidacion', () => {
+  it('genera detalle con columnas separadas y pestaña de total por repartidor con el rango de fechas', () => {
+    const ordenes = [
+      orden({
+        fecha_operativa: '2026-12-01',
+        numero_factura: '101',
+        repartidor_id: 'r1',
+        repartidor: 'Carlos',
+        pagado_divisa_usd: 15,
+        pagado_bs: 0,
+        pago_repartidor_usd: 3,
+      }),
+      orden({
+        fecha_operativa: '2026-12-03',
+        numero_factura: '102',
+        repartidor_id: 'r1',
+        repartidor: 'Carlos',
+        tasa_bs_por_usd: 40,
+        pagado_divisa_usd: 5,
+        pagado_bs: 200, // 5 $ == 5 $ -> empate -> BS
+        pago_repartidor_usd: 2.5,
+      }),
+      orden({
+        fecha_operativa: '2026-12-05',
+        numero_factura: '103',
+        repartidor_id: 'r2',
+        repartidor: 'Ana',
+        tasa_bs_por_usd: 40,
+        pagado_divisa_usd: 10,
+        pagado_bs: 160, // 10 $ > 4 $ -> USD
+        pago_repartidor_usd: 4,
+      }),
+    ]
+
+    const { liquidacion, totalPorRepartidor } = armarHojasLiquidacion('2026-12-01', '2026-12-07', ordenes)
+    const valorCelda = (celda: unknown) =>
+      celda && typeof celda === 'object' && 'value' in celda ? (celda as { value?: unknown }).value : celda
+
+    // Pestaña Total por repartidor: incluye el período y una fila por repartidor + TOTAL.
+    expect(String(valorCelda(totalPorRepartidor[1][0]))).toContain('Período del extracto:')
+    expect(totalPorRepartidor[4].map(valorCelda)).toEqual([
+      'Repartidor',
+      'Carreras',
+      'A pagar en $ (efectivo)',
+      'A pagar en $ (en Bs)',
+      'TOTAL a pagar $',
+    ])
+
+    // Orden alfabético: Ana primero, luego Carlos, luego TOTAL
+    expect(totalPorRepartidor[5].map(valorCelda)).toEqual(['Ana', 1, 4, 0, 4])
+    expect(totalPorRepartidor[6].map(valorCelda)).toEqual(['Carlos', 2, 3, 2.5, 5.5])
+    expect(totalPorRepartidor[7].map(valorCelda)).toEqual(['TOTAL', 3, 7, 2.5, 9.5])
+
+    // Pestaña Liquidación: la fila TOTAL A PAGAR separa 7 en efectivo y 2.5 en Bs
+    const filaTotal = liquidacion.find((r) => valorCelda(r[0]) === 'TOTAL A PAGAR')
+    expect(valorCelda(filaTotal?.[5])).toBe(7)
+    expect(valorCelda(filaTotal?.[6])).toBe(2.5)
   })
 })
